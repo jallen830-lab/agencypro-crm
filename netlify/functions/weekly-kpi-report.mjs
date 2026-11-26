@@ -105,18 +105,22 @@ function getTodayCST() {
 }
 
 function getFolioPeriod(today) {
-  const C = {1:20,2:18,3:18,4:17,5:19,6:18,7:17,8:19,9:18,10:19,11:17,12:17};
+  // Farmers folio close days by month. 2027 has its own calendar (from Farmers' 2027 Folio Close Dates);
+  // other years use the default table. Add a 2028 entry when Farmers publishes it.
+  const C0 = {1:20,2:18,3:18,4:17,5:19,6:18,7:17,8:19,9:18,10:19,11:17,12:17};
+  const C27 = {1:20,2:17,3:18,4:19,5:19,6:18,7:19,8:19,9:20,10:19,11:17,12:17};
+  const CD = (yr, mo) => (yr === 2027 ? C27 : C0)[mo];
   const d = new Date(today + 'T00:00:00');
   const m = d.getMonth()+1, day = d.getDate(), y = d.getFullYear();
   let s, e;
-  if (day <= C[m]) {
+  if (day <= CD(y,m)) {
     const pm = m===1?12:m-1, py = m===1?y-1:y;
-    s = new Date(py, pm-1, C[pm]+1);
-    e = new Date(y, m-1, C[m]);
+    s = new Date(py, pm-1, CD(py,pm)+1);
+    e = new Date(y, m-1, CD(y,m));
   } else {
-    s = new Date(y, m-1, C[m]+1);
+    s = new Date(y, m-1, CD(y,m)+1);
     const nm = m===12?1:m+1, ny = m===12?y+1:y;
-    e = new Date(ny, nm-1, C[nm]);
+    e = new Date(ny, nm-1, CD(ny,nm));
   }
   const fmt = dt => dt.toLocaleDateString('en-US',{month:'short',day:'numeric'});
   e.setHours(23,59,59,999);

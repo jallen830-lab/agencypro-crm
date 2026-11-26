@@ -760,6 +760,15 @@ select.form-input{cursor:pointer}
           <div id="prime-scorecard-content"></div>
         </div>
 
+        <!-- 2027 ASCP TARGETS -->
+        <div class="card" style="margin-bottom:20px">
+          <div class="card-header">
+            <div class="card-title">🏆 2027 ASCP Targets — <span id="ascp-folio-label"></span></div>
+            <div style="font-size:11px;color:var(--muted)">Farmers Agency Sales Compensation Program (Tier 2, Texas) &bull; Q1 measurement opens Dec 18, 2026 &bull; Farmers/Bristol West/Foremost personal lines only, new business, not net of cancellations</div>
+          </div>
+          <div id="ascp-scorecard-content"></div>
+        </div>
+
         <!-- PRODUCER GOALS -->
         <div style="font-size:12px;font-weight:700;color:var(--navy);text-transform:uppercase;letter-spacing:.6px;margin:4px 0 10px">👤 Producer Goals</div>
 
@@ -1261,13 +1270,23 @@ async function autoMoveRemarketedLeads(){
 // Close dates by month (1-indexed). The folio period runs from the day
 // AFTER the previous month's close date through the current month's close date.
 const FOLIO_CLOSE_DAYS = { 1:20, 2:18, 3:18, 4:17, 5:19, 6:18, 7:17, 8:19, 9:18, 10:19, 11:17, 12:17 };
+// Years whose Farmers folio calendar differs from the default table above.
+// 2027 comes from Farmers' "2027 Folio Close Dates" calendar. Any year not
+// listed here falls back to FOLIO_CLOSE_DAYS (so 2028 is a placeholder until
+// Farmers publishes it — add a 2028 entry when it does).
+const FOLIO_CLOSE_DAYS_BY_YEAR = {
+  2027: { 1:20, 2:17, 3:18, 4:19, 5:19, 6:18, 7:19, 8:19, 9:20, 10:19, 11:17, 12:17 }
+};
+function folioCloseDay(year, month){
+  return (FOLIO_CLOSE_DAYS_BY_YEAR[year] || FOLIO_CLOSE_DAYS)[month];
+}
 
 function getCurrentFolioPeriod(){
   const today = new Date();
   const y = today.getFullYear();
   const m = today.getMonth() + 1; // 1-indexed
   const d = today.getDate();
-  const closeDay = FOLIO_CLOSE_DAYS[m];
+  const closeDay = folioCloseDay(y, m);
 
   let periodStart, periodEnd, label;
 
@@ -1277,7 +1296,7 @@ function getCurrentFolioPeriod(){
     // Start = day after previous month's close date
     const prevMonth = m === 1 ? 12 : m-1;
     const prevYear  = m === 1 ? y-1 : y;
-    const prevClose = FOLIO_CLOSE_DAYS[prevMonth];
+    const prevClose = folioCloseDay(prevYear, prevMonth);
     periodStart = new Date(prevYear, prevMonth-1, prevClose+1);
     const endLabel = periodEnd.toLocaleDateString('en-US',{month:'short',day:'numeric'});
     const startLabel = periodStart.toLocaleDateString('en-US',{month:'short',day:'numeric'});
@@ -1287,7 +1306,7 @@ function getCurrentFolioPeriod(){
     periodStart = new Date(y, m-1, closeDay+1);
     const nextMonth = m === 12 ? 1 : m+1;
     const nextYear  = m === 12 ? y+1 : y;
-    const nextClose = FOLIO_CLOSE_DAYS[nextMonth];
+    const nextClose = folioCloseDay(nextYear, nextMonth);
     periodEnd = new Date(nextYear, nextMonth-1, nextClose);
     const endLabel = periodEnd.toLocaleDateString('en-US',{month:'short',day:'numeric'});
     const startLabel = periodStart.toLocaleDateString('en-US',{month:'short',day:'numeric'});
@@ -3354,6 +3373,7 @@ function renderScoreboard(){
 
   // Stage 6 — Prime Scorecard
   try { renderPrimeScorecard(); } catch(e){ console.error('Prime Scorecard error:',e); }
+  try { renderAscpScorecard(); } catch(e){ console.error('ASCP Scorecard error:',e); }
 }
 
 // ── AGENCY GOALS (Farmers Prime KPIs, folio-period, Farmers carrier only) ──
@@ -3444,6 +3464,144 @@ function renderPrimeScorecard(){
 async function setPrimeTarget(field, value){
   await db.collection('settings').doc('agency').set({ [`primeTargets.${field}`]: Number(value)||0 }, {merge:true});
   toast('Target updated');
+}
+
+// ── 2027 ASCP TARGETS ─────────────────────────────────────────────────
+// From "Allen Agency 2027 ASCP Targets" (Farmers 2027 Agency Sales
+// Compensation Program, Tier 2 / Texas, $2.50M–$2.75M agency-size bracket).
+// Measurement opens Dec 18, 2026. Before that this card just shows the
+// targets; from Dec 18 it tracks the live folio month and VRC quarter.
+//   • PL new-business PREMIUM per folio month  → New Business Accelerator (NBA)
+//   • PL new-business premium per quarter      → PL Variable Renewal Comp points
+//   • BI new policies / Life issued & paid per quarter → 0.5/0.75/1.0 VRC pts
+// Quarter windows are the Farmers VRC measurement windows (they line up
+// with the 2027 folio close dates: Mar 18, Jun 18, Sep 20, Dec 17).
+// If the agency-size bracket in eFolio turns out to be $2.25M–$2.50M, change
+// the NBA and PL-quarter numbers below to 30,500/51,500 and 20,750/47,725/176,375.
+const ASCP_2027 = {
+  start: '2026-12-18',
+  nbaPL:     { floor:33000, target:54000,  stretch:63050 },   // per folio month
+  quarterPL: { floor:12000, target:162000, stretch:189125 },  // per quarter
+  bi:        { floor:3, target:8, stretch:15 },               // new policies / quarter
+  life:      { floor:3, target:8, stretch:10 },               // issued & paid / quarter
+  // PL production points — straight line between points (from the guide)
+  plPoints: [[22250,0],[51175,2.5],[99000,2.85],[162000,3.3],[189125,3.5]],
+  quarters: [
+    { label:'Q1 2027', start:'2026-12-18', end:'2027-03-18' },
+    { label:'Q2 2027', start:'2027-03-19', end:'2027-06-18' },
+    { label:'Q3 2027', start:'2027-06-19', end:'2027-09-20' },
+    { label:'Q4 2027', start:'2027-09-21', end:'2027-12-17' }
+  ]
+};
+function ascpPlPoints(premium){
+  const pts = ASCP_2027.plPoints;
+  if(premium < pts[0][0]) return 0;
+  if(premium >= pts[pts.length-1][0]) return pts[pts.length-1][1];
+  for(let i=1;i<pts.length;i++){
+    if(premium <= pts[i][0]){
+      const [x0,y0]=pts[i-1], [x1,y1]=pts[i];
+      return y0 + (y1-y0)*(premium-x0)/(x1-x0);
+    }
+  }
+  return 0;
+}
+function ascpBiLifePoints(n){ return n>=8 ? 1.0 : n>=5 ? 0.75 : n>=3 ? 0.5 : 0; }
+// Sum new-business sold quotes closed between two Dates (inclusive) into the ASCP buckets.
+function ascpTotals(start, end){
+  const e = new Date(end); e.setHours(23,59,59,999);
+  const t = { plPremium:0, plPolicies:0, bi:0, life:0 };
+  DB.leads.forEach(l=>{
+    if(l.customerType==='existing' && !l.crossSellRef) return; // new business only
+    leadSoldEntries(l).forEach(q=>{
+      if(!q.closedDate) return;
+      const d = new Date(q.closedDate+'T00:00:00');
+      if(d < start || d > e) return;
+      const line = q.line || l.line;
+      if(line==='Life'){ if(isFarmersCarrier(q.carrier)) t.life++; }
+      else if(line==='Commercial'){ if(isFarmersCarrier(q.carrier)) t.bi++; }
+      else if(PL_SPECIALTY_LINES.includes(line) && isPersonalLinesCarrier(q.carrier)){
+        t.plPremium += Number(q.premium||0); t.plPolicies++;
+      }
+    });
+  });
+  return t;
+}
+function renderAscpScorecard(){
+  const el = document.getElementById('ascp-scorecard-content');
+  if(!el) return;
+  const A = ASCP_2027;
+  const f$ = n => '$'+Math.round(n).toLocaleString('en-US');
+  const labelEl = document.getElementById('ascp-folio-label');
+  const today = new Date(); today.setHours(0,0,0,0);
+  const startDate = new Date(A.start+'T00:00:00');
+  const active = today >= startDate;
+
+  const bar = (val, tiers, color) => {
+    const pct = Math.min(val/tiers.stretch,1)*100;
+    const mark = v => `<div style="position:absolute;left:${(v/tiers.stretch*100).toFixed(1)}%;top:-2px;width:2px;height:11px;background:#475569"></div>`;
+    return `<div style="position:relative;background:var(--border);border-radius:3px;height:7px;margin:8px 0 4px">
+      <div style="height:7px;border-radius:3px;background:${color};width:${pct}%"></div>
+      ${mark(tiers.floor)}${mark(tiers.target)}
+    </div>`;
+  };
+  const tierRow = (tiers, fmt) => `<div style="font-size:10px;color:var(--muted)">Floor ${fmt(tiers.floor)} &bull; Target ${fmt(tiers.target)} &bull; Stretch ${fmt(tiers.stretch)}</div>`;
+  const tile = (title, valueHtml, tiers, fmt, val, color, extra) => `
+    <div style="background:#f8fafc;border-radius:8px;padding:10px 12px">
+      <div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.3px;margin-bottom:4px">${title}</div>
+      <div style="font-size:18px;font-weight:700;color:var(--text)">${valueHtml}</div>
+      ${bar(val, tiers, color)}
+      ${tierRow(tiers, fmt)}
+      ${extra ? `<div style="font-size:11px;color:var(--text);margin-top:4px">${extra}</div>` : ''}
+    </div>`;
+  const grid = inner => `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">${inner}</div>`;
+
+  if(!active){
+    if(labelEl) labelEl.textContent = 'opens Dec 18, 2026';
+    const fnum = n => String(n);
+    el.innerHTML = `<div style="padding:12px">
+      <div style="padding:8px 12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;font-size:12px;margin-bottom:10px">
+        ⏳ Tracking starts <strong>Dec 18, 2026</strong> (Q1 2027 window: Dec 18 – Mar 18). Until then the Agency Goals card above is still your active target set. Weekly pace at target: about ${f$(A.nbaPL.target/4.32)} of PL new premium per week.
+      </div>
+      ${grid(
+        tile('PL NB premium / folio month', f$(0), A.nbaPL, f$, 0, '#0ea5a0', '100% New Business Accelerator at target')
+        + tile('PL NB premium / quarter', f$(0), A.quarterPL, f$, 0, '#0ea5a0', '≈3.30 of 3.5 PL VRC points at target')
+        + tile('BI new policies / quarter', '0', A.bi, fnum, 0, '#f59e0b', '8 earns 1.0 PL VRC point')
+        + tile('Life issued &amp; paid / quarter', '0', A.life, fnum, 0, '#8b5cf6', '8 earns 1.0 PL VRC point')
+      )}
+    </div>`;
+    return;
+  }
+
+  const folio = getCurrentFolioPeriod();
+  const q = A.quarters.find(x => today >= new Date(x.start+'T00:00:00') && today <= new Date(x.end+'T23:59:59'));
+  if(labelEl) labelEl.textContent = folio.label + (q ? ' • ' + q.label : '');
+  const fm = ascpTotals(folio.periodStart, folio.periodEnd);
+  const nbaPct = Math.max(0, Math.min(1, (fm.plPremium - A.nbaPL.floor) / (A.nbaPL.target - A.nbaPL.floor)));
+  const daysLeft = Math.max(0, daysUntil(folio.periodEnd.toISOString().slice(0,10)));
+  const weeksLeft = Math.max(daysLeft/7, 0.01);
+  const toTarget = Math.max(0, A.nbaPL.target - fm.plPremium);
+
+  let html = `<div style="padding:12px">`;
+  html += grid(tile('PL NB premium — this folio month', f$(fm.plPremium), A.nbaPL, f$, fm.plPremium, '#0ea5a0',
+    `NBA bonus: <strong>${Math.round(nbaPct*100)}%</strong> of PL NB commission`
+    + (toTarget>0 ? ` &bull; ${f$(toTarget)} to 100% (~${f$(toTarget/weeksLeft)}/wk, ${daysLeft} day${daysLeft===1?'':'s'} left)` : ' 🎉 Full NBA reached')));
+  if(q){
+    const qt = ascpTotals(new Date(q.start+'T00:00:00'), new Date(q.end+'T00:00:00'));
+    const qLeft = Math.max(0, daysUntil(q.end));
+    const eligible = qt.plPremium >= A.quarterPL.floor;
+    html += `<div style="font-size:12px;font-weight:700;color:var(--navy);margin:14px 0 8px">${q.label} · ${new Date(q.start+'T00:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'})} – ${new Date(q.end+'T00:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'})} · ${qLeft} day${qLeft===1?'':'s'} left</div>`;
+    html += grid(
+      tile('PL NB premium — quarter', f$(qt.plPremium), A.quarterPL, f$, qt.plPremium, '#0ea5a0',
+        `Est. PL VRC points: <strong>${ascpPlPoints(qt.plPremium).toFixed(2)}</strong> / 3.50`
+        + (eligible ? '' : ` &bull; <span style="color:#dc2626;font-weight:600">${f$(A.quarterPL.floor-qt.plPremium)} to the ${f$(A.quarterPL.floor)} floor (below it renewals drop to 1.0%)</span>`))
+      + tile('BI new policies — quarter', String(qt.bi), A.bi, String, qt.bi, '#f59e0b',
+        `BI VRC points: <strong>${ascpBiLifePoints(qt.bi).toFixed(2)}</strong> / 1.00`)
+      + tile('Life issued &amp; paid — quarter', String(qt.life), A.life, String, qt.life, '#8b5cf6',
+        `Life VRC points: <strong>${ascpBiLifePoints(qt.life).toFixed(2)}</strong> / 1.00`)
+    );
+  }
+  html += `<div style="font-size:10px;color:var(--muted);margin-top:10px">Counts sold Farmers / Bristol West / Foremost personal-lines quotes (Life &amp; BI: Farmers only) by closed date. The CRM doesn't track cancellations, so Farmers' net-of-cancellations figures may be a little lower. Farmers also excludes rewrites and reinstatements, which the CRM can't tell apart.</div></div>`;
+  el.innerHTML = html;
 }
 
 function editProducer(id){
