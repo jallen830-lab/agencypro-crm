@@ -3944,11 +3944,24 @@ function taskRowHtml(t){
     </div>
     <div style="display:flex;gap:6px;flex-shrink:0;align-items:center">
       ${meta.scriptHtml}
+      ${taskLeadKeys(t).length?`<button class="btn btn-ghost btn-sm" onclick="openTaskLead('${t.id}')" title="Open this task's lead card">👤 Open</button>`:''}
       <button class="btn btn-primary btn-sm" onclick="dismissQuotedTask('${t.id}')" title="Mark done">✓ Done</button>
       <button class="btn btn-ghost btn-sm" onclick="rescheduleQuotedTask('${t.id}',${meta.snoozeDays})" title="Snooze ${meta.snoozeDays} days">+${meta.snoozeDays}d</button>
       <button class="btn btn-danger btn-sm" onclick="deleteTask('${t.id}')" title="Delete">✕</button>
     </div>
   </div>`;
+}
+
+// Open the lead card a task belongs to — works for any status (incl. Customer Left / Closed Lost /
+// Uncontacted leads that are hidden from the Leads and Pipeline views), cross-sell opps and Anniversary leads.
+function openTaskLead(taskId){
+  const t=(DB.tasks||[]).find(x=>x.id===taskId); if(!t) return;
+  const lead = t.leadId && DB.leads.find(x=>x.id===t.leadId);
+  if(lead){ openModal('lead',lead); return; }
+  const cs = t.crossSellId && DB.crosssells.find(x=>x.id===t.crossSellId);
+  if(cs){ openModal('crosssell',cs); return; }
+  if(t.anniversaryId && annivLeadById(t.anniversaryId)){ annivOpenLead(t.anniversaryId); return; }
+  toast(`Couldn't find the lead for this task${t.leadName?' ('+t.leadName+')':''} — it may have been deleted`);
 }
 
 // One step at a time per lead: a follow-up sequence (Quoted / Permits / Anniversary)
