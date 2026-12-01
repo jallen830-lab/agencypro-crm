@@ -973,6 +973,17 @@ select.form-input{cursor:pointer}
           </div>
           <div id="kpi-folio-list"></div>
         </div>
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-header" style="flex-wrap:wrap;gap:8px">
+            <div class="card-title">🕑 Folio History</div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <button class="btn btn-secondary btn-sm" onclick="stepKpiHistory(1)" title="Older folio">◀ Older</button>
+              <select id="kpi-history-select" onchange="setKpiHistory(this.value)" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;max-width:260px"></select>
+              <button class="btn btn-secondary btn-sm" onclick="stepKpiHistory(-1)" title="Newer folio">Newer ▶</button>
+            </div>
+          </div>
+          <div id="kpi-history-content"></div>
+        </div>
         <div class="card">
           <div class="card-header">
             <div class="card-title">🏡 Anniversary Batches</div>
@@ -2401,6 +2412,170 @@ function renderKPIs(){
           {label:'Date',     value:q=>fmtDate(q.quotedDate||q.date)},
         ]);
   }
+  try{ renderFolioHistory(); }catch(e){ console.error('Folio history error:',e); }
+}
+
+// ── FOLIO HISTORY ────────────────────────────────────────────────────
+// Look back at KPIs for any previous folio. Uses the same folio close-date
+// calendar as the current-folio cards (folioCloseDay), so 2027+ dates apply.
+// Numbers are computed live from the data in the CRM, using the same rules
+// as the current-folio KPIs: new leads by lead date, quotes by quoted date,
+// sold policies / premium by each quote's closed date (new business only).
+let kpiHistoryEnd = null; // 'YYYY-MM-DD' close date of the selected folio; null = last completed folio
+function localISO(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+// Folio whose close date is `end` (a local Date). Starts the day after the previous month's close.
+function folioPeriodEndingOn(end){
+  const y = end.getFullYear(), mi = end.getMonth();        // mi is 0-indexed
+  const pm = mi===0 ? 12 : mi;                             // previous month, 1-indexed
+  const py = mi===0 ? y-1 : y;
+  const periodStart = new Date(py, pm-1, folioCloseDay(py, pm)+1);
+  const periodEnd   = new Date(y, mi, end.getDate());
+  const sLbl = periodStart.toLocaleDateString('en-US',{month:'short',day:'numeric'});
+  const eLbl = periodEnd.toLocaleDateString('en-US',{month:'short',day:'numeric'});
+  return { periodStart, periodEnd, label:`Folio: ${sLbl} – ${eLbl}`,
+    name: periodEnd.toLocaleDateString('en-US',{month:'short',year:'numeric'}) + ' Folio' };
+}
+// Newest first: [current, previous, ...] going back to the earliest lead in the CRM (max 48 folios).
+function folioHistoryList(){
+  const cur = getCurrentFolioPeriod();
+  cur.name = cur.periodEnd.toLocaleDateString('en-US',{month:'short',year:'numeric'}) + ' Folio';
+  cur.current = true;
+  let earliest = null;
+  DB.leads.forEach(l=>{ const d = l.date || l.quotedDate; if(d && (!earliest || d < earliest)) earliest = d; });
+  const list = [cur];
+  let end = new Date(cur.periodStart.getFullYear(), cur.periodStart.getMonth(), cur.periodStart.getDate()-1);
+  for(let i=0;i<48;i++){
+    if(earliest && localISO(end) < earliest) break;
+    const p = folioPeriodEndingOn(end);
+    list.push(p);
+    end = new Date(p.periodStart.getFullYear(), p.periodStart.getMonth(), p.periodStart.getDate()-1);
+  }
+  return list;
+}
+// All the KPI numbers for one folio window, in total and per producer.
+function folioKpiStats(start, end){
+  const e = new Date(end); e.setHours(23,59,59,999);
+  const inR = s => { if(!s) return false; const d = new Date(s+'T00:00:00'); return d >= start && d <= e; };
+  const blank = () => ({ newLeads:0, quotes:0, policies:0, premium:0 });
+  const byProd = {}, tot = blank();
+  const add = (agentId, field, n=1) => {
+    const k = agentId && DB.producers.find(p=>p.id===agentId) ? agentId : '__unassigned';
+    if(!byProd[k]) byProd[k] = blank();
+    byProd[k][field] += n; tot[field] += n;
+  };
+  DB.leads.forEach(l=>{
+    if(!l.customerType && !l.crossSellRef && inR(l.date)) add(l.agentId, 'newLeads');
+    if(l.customerType==='crosssell') return; // its quote lives on the crosssells doc
+    let quotedIn = false;
+    if(l.quotedDate) quotedIn = inR(l.quotedDate);
+    else if(['Quoted','Closed Won','Quote Not Closed','Closed Lost'].includes(l.status)) quotedIn = inR(l.date);
+    if(quotedIn) add(l.agentId, 'quotes', Math.max(1, allQuotesOf(l).length));
+  });
+  (DB.crosssells||[]).forEach(cs=>{ if(cs.quotedDate && inR(cs.quotedDate)) add(cs.agentId, 'quotes'); });
+  annivKpiQuoteRows().forEach(q=>{ if(inR(q.quotedDate)) add(q.agentId, 'quotes'); });
+  soldEntries(DB.leads.filter(l=>!(l.customerType==='existing' && !l.crossSellRef))).forEach(s=>{
+    if(!inR(s.closedDate)) return;
+    add(s.lead.agentId, 'policies');
+    add(s.lead.agentId, 'premium', Number(s.premium||0));
+  });
+  return { tot, byProd, prime: primeFolioCounts({ periodStart:start, periodEnd:end }) };
+}
+function setKpiHistory(endKey){ kpiHistoryEnd = endKey; renderFolioHistory(); }
+function stepKpiHistory(dir){ // +1 = older, -1 = newer
+  const list = folioHistoryList();
+  let idx = list.findIndex(p => localISO(p.periodEnd)===kpiHistoryEnd);
+  if(idx < 0) idx = list.length>1 ? 1 : 0;
+  const n = Math.max(0, Math.min(list.length-1, idx+dir));
+  setKpiHistory(localISO(list[n].periodEnd));
+}
+function renderFolioHistory(){
+  const el = document.getElementById('kpi-history-content');
+  const sel = document.getElementById('kpi-history-select');
+  if(!el || !sel) return;
+  const list = folioHistoryList();
+  let idx = list.findIndex(p => localISO(p.periodEnd)===kpiHistoryEnd);
+  if(idx < 0) idx = list.length>1 ? 1 : 0; // default to the last completed folio
+  const f = list[idx], prev = list[idx+1] || null;
+  const sFmt = d => d.toLocaleDateString('en-US',{month:'short',day:'numeric'});
+  sel.innerHTML = list.map((p,i)=>`<option value="${localISO(p.periodEnd)}" ${i===idx?'selected':''}>${p.name} · ${sFmt(p.periodStart)} – ${sFmt(p.periodEnd)}${p.current?' (current)':''}</option>`).join('');
+
+  const s = folioKpiStats(f.periodStart, f.periodEnd);
+  const ps = prev ? folioKpiStats(prev.periodStart, prev.periodEnd) : null;
+  const targets = (DB.settings && DB.settings.primeTargets) || {};
+  const delta = (cur, old, fmt=String) => {
+    if(!ps) return '';
+    const d = cur - old;
+    if(!d) return `<span style="color:var(--muted)">same as prior folio</span>`;
+    return `<span style="color:${d>0?'#16a34a':'#dc2626'};font-weight:600">${d>0?'▲':'▼'} ${fmt(Math.abs(d))}</span> <span style="color:var(--muted)">vs prior folio</span>`;
+  };
+  const tile = (label, value, sub, color) => `
+    <div style="background:#f8fafc;border-radius:8px;padding:10px 12px;border-left:4px solid ${color}">
+      <div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.3px">${label}</div>
+      <div style="font-size:22px;font-weight:800;color:var(--text);line-height:1.2">${value}</div>
+      <div style="font-size:11px;margin-top:2px">${sub||''}</div>
+    </div>`;
+  const grid = inner => `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">${inner}</div>`;
+
+  let html = `<div style="padding:12px">
+    <div style="font-size:12px;color:var(--muted);margin-bottom:10px">🗓 <strong>${f.name}</strong> &bull; ${f.label}${f.current?' <span style="background:#fef3c7;color:#92400e;font-size:10px;padding:1px 6px;border-radius:8px;font-weight:600;margin-left:4px">in progress</span>':''}</div>
+    ${grid(
+      tile('New Leads', s.tot.newLeads, delta(s.tot.newLeads, ps&&ps.tot.newLeads), '#0ea5a0')
+      + tile('Quotes', s.tot.quotes, delta(s.tot.quotes, ps&&ps.tot.quotes), '#3b82f6')
+      + tile('Policies Sold', s.tot.policies, delta(s.tot.policies, ps&&ps.tot.policies), '#16a34a')
+      + tile('Premium Sold', fmt$(s.tot.premium), delta(s.tot.premium, ps&&ps.tot.premium, fmt$), '#8b5cf6')
+      + tile('Quote → Sold', s.tot.quotes ? Math.round(s.tot.policies/s.tot.quotes*100)+'%' : '—', 'policies sold ÷ quotes', '#f59e0b')
+    )}
+    <div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin:16px 0 8px">Prime KPIs (Farmers new business)</div>
+    ${grid(PRIME_KPI_DEFS.map(def=>{
+      const actual = s.prime[def.key], target = Number(targets[def.field])||0;
+      const sub = (target ? `${Math.round(Math.min(actual/target,1)*100)}% of ${target} target` : 'no target set')
+        + (ps ? ' &bull; ' + delta(actual, ps.prime[def.key]) : '');
+      return tile(def.label, actual, sub, def.color);
+    }).join(''))}`;
+
+  // 2027+ ASCP folio-month number, once the ASCP window has opened
+  if(f.periodStart >= new Date(ASCP_2027.start+'T00:00:00')){
+    const a = ascpTotals(f.periodStart, f.periodEnd);
+    const nba = Math.max(0, Math.min(1, (a.plPremium - ASCP_2027.nbaPL.floor) / (ASCP_2027.nbaPL.target - ASCP_2027.nbaPL.floor)));
+    html += `<div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin:16px 0 8px">ASCP</div>
+      ${grid(tile('PL NB Premium', '$'+Math.round(a.plPremium).toLocaleString('en-US'), `NBA bonus: <strong>${Math.round(nba*100)}%</strong> (target $${ASCP_2027.nbaPL.target.toLocaleString('en-US')})`, '#0ea5a0'))}`;
+  }
+
+  // Per-producer breakdown
+  const rows = DB.producers.map(p=>({ p, d:s.byProd[p.id] }))
+    .concat(s.byProd['__unassigned'] ? [{ p:{ name:'Unassigned', color:'#94a3b8' }, d:s.byProd['__unassigned'] }] : [])
+    .filter(r=>r.d);
+  if(rows.length){
+    const key = getFolioKey(f.periodStart);
+    const th = (t, left) => `<th style="padding:8px 12px;text-align:${left?'left':'center'};color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.5px">${t}</th>`;
+    html += `<div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin:16px 0 8px">By Producer</div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead><tr style="border-bottom:2px solid var(--border)">${th('Producer',true)}${th('New Leads')}${th('Quotes')}${th('Policies')}${th('Premium')}${th('Goal')}</tr></thead>
+        <tbody>${rows.map(({p,d})=>{
+          // Only show a goal if one was actually saved for that folio (the flat fallback would be today's goal)
+          const g = p.folioGoals && p.folioGoals[key] !== undefined ? Number(p.folioGoals[key]) : 0;
+          const goalCell = g ? `${fmt$(g)} <span style="font-size:11px;font-weight:700;color:${d.premium>=g?'#16a34a':'var(--muted)'}">(${Math.round(d.premium/g*100)}%)</span>` : '<span style="color:#cbd5e1">—</span>';
+          return `<tr style="border-bottom:1px solid var(--border)">
+            <td style="padding:8px 12px;font-weight:700;color:${p.color||'#94a3b8'}">${p.name}</td>
+            <td style="padding:8px 12px;text-align:center">${d.newLeads}</td>
+            <td style="padding:8px 12px;text-align:center">${d.quotes}</td>
+            <td style="padding:8px 12px;text-align:center;font-weight:700">${d.policies}</td>
+            <td style="padding:8px 12px;text-align:center">${fmt$(d.premium)}</td>
+            <td style="padding:8px 12px;text-align:center">${goalCell}</td>
+          </tr>`;}).join('')}</tbody>
+        <tfoot><tr style="border-top:2px solid var(--border);background:#f8fafc;font-weight:700">
+          <td style="padding:10px 12px;font-size:12px;text-transform:uppercase">Total</td>
+          <td style="padding:10px 12px;text-align:center">${s.tot.newLeads}</td>
+          <td style="padding:10px 12px;text-align:center">${s.tot.quotes}</td>
+          <td style="padding:10px 12px;text-align:center">${s.tot.policies}</td>
+          <td style="padding:10px 12px;text-align:center">${fmt$(s.tot.premium)}</td>
+          <td></td>
+        </tr></tfoot></table></div>`;
+  } else {
+    html += `<div style="padding:16px;text-align:center;color:var(--muted);font-size:13px">No activity recorded in this folio.</div>`;
+  }
+  html += `<div style="font-size:10px;color:var(--muted);margin-top:10px">Built live from the leads, quotes and closed policies currently in the CRM. Prime targets shown are your current standing targets. Producer goals show only if one was saved for that folio.</div></div>`;
+  el.innerHTML = html;
 }
 
 // Simple name/detail list — used to surface the actual customer names behind
@@ -3407,8 +3582,7 @@ function isPersonalLinesCarrier(carrier){
   return c.includes('farmers') || c.includes('bristol west') || c.includes('bw') || c.includes('foremost');
 }
 // Current-folio-period agency-wide counts of new-business policies by KPI bucket, sold quotes only
-function primeFolioCounts(){
-  const folio = getCurrentFolioPeriod();
+function primeFolioCounts(folio = getCurrentFolioPeriod()){
   const end = new Date(folio.periodEnd); end.setHours(23,59,59,999);
   const counts = { plSpecialty:0, lifeIP:0, biNB:0 };
   DB.leads.forEach(l=>{
