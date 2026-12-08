@@ -1217,6 +1217,32 @@ function startListeners(){
 // Runs every time leads sync. Checks for leads with a remarketDate that has arrived:
 //   Customer Left  → Winbacks pipeline (they were a customer, so remarket as winback)
 //   Closed Lost    → Life/Commercial/Quote Not Closed pipeline based on line
+// Winback and Quote Not Closed leads show on the pipeline's "Remarketing" tab.
+function getLeadType(status, line){
+  if(status==='Customer Left')    return 'Winback';
+  if(status==='Uncontacted')      return line==='Life'?'Life Insurance':line==='Commercial'?'Commercial':'Personal Lines';
+  if(status==='Quote Not Closed') return line==='Life'?'Life Insurance':line==='Commercial'?'Commercial':'Quote Not Closed';
+  // Closed Lost
+  if(line==='Life')       return 'Life Insurance';
+  if(line==='Commercial') return 'Commercial';
+  return 'Quote Not Closed';
+}
+function getNewStatus(status){
+  if(status==='Closed Lost')      return 'Quoted';
+  if(status==='Quote Not Closed') return 'Quoted';
+  if(status==='Uncontacted')      return 'New';   // goes back to New — hasn't been quoted
+  return 'New'; // Customer Left → Winback as New
+}
+function getPipelineLabel(status, line){
+  if(status==='Customer Left')    return 'Winbacks (Remarketing tab)';
+  if(status==='Uncontacted')      return line==='Life'?'Life Insurance Pipeline':line==='Commercial'?'Commercial Pipeline':'New Leads Pipeline';
+  if(status==='Quote Not Closed') return line==='Life'?'Life Insurance Pipeline':line==='Commercial'?'Commercial Pipeline':'Remarketing tab';
+  if(line==='Life')       return 'Life Insurance Pipeline';
+  if(line==='Commercial') return 'Commercial Pipeline';
+  return 'Remarketing tab';
+}
+
+// Runs every time leads sync. Moves leads whose remarketDate has arrived back into the pipeline.
 async function autoMoveRemarketedLeads(){
   const today = new Date(); today.setHours(0,0,0,0);
   const due = DB.leads.filter(l=>{
@@ -1226,30 +1252,6 @@ async function autoMoveRemarketedLeads(){
     return rd <= today;
   });
   if(!due.length) return;
-
-  function getLeadType(status, line){
-    if(status==='Customer Left')    return 'Winback';
-    if(status==='Uncontacted')      return line==='Life'?'Life Insurance':line==='Commercial'?'Commercial':'Personal Lines';
-    if(status==='Quote Not Closed') return line==='Life'?'Life Insurance':line==='Commercial'?'Commercial':'Quote Not Closed';
-    // Closed Lost
-    if(line==='Life')       return 'Life Insurance';
-    if(line==='Commercial') return 'Commercial';
-    return 'Quote Not Closed';
-  }
-  function getNewStatus(status){
-    if(status==='Closed Lost')      return 'Quoted';
-    if(status==='Quote Not Closed') return 'Quoted';
-    if(status==='Uncontacted')      return 'New';   // goes back to New — hasn't been quoted
-    return 'New'; // Customer Left → Winback as New
-  }
-  function getPipelineLabel(status, line){
-    if(status==='Customer Left')    return 'Winbacks Pipeline';
-    if(status==='Uncontacted')      return line==='Life'?'Life Insurance Pipeline':line==='Commercial'?'Commercial Pipeline':'New Leads Pipeline';
-    if(status==='Quote Not Closed') return line==='Life'?'Life Insurance Pipeline':line==='Commercial'?'Commercial Pipeline':'Pipeline';
-    if(line==='Life')       return 'Life Insurance Pipeline';
-    if(line==='Commercial') return 'Commercial Pipeline';
-    return 'Pipeline';
-  }
 
   const batch = db.batch();
   due.forEach(l=>{
@@ -1274,6 +1276,32 @@ async function autoMoveRemarketedLeads(){
   } else {
     toast(`${due.length} leads moved to their pipeline boards — remarket dates reached!`);
   }
+}
+
+// Manual "↩ Pipeline" button on the Remarketing list: move one lead back right now,
+// without needing a remarket date. Same destination rules as the automatic move.
+async function moveRemarketToPipeline(id){
+  const l = DB.leads.find(x=>x.id===id);
+  if(!l) return;
+  const name = `${l.firstName||''} ${l.lastName||''}`.trim();
+  const dest = getPipelineLabel(l.status, l.line);
+  if(!confirm(`Move ${name} back to the pipeline now?\n\nThey will appear in: ${dest}`)) return;
+  await db.collection('leads').doc(id).update({
+    status:       getNewStatus(l.status),
+    leadType:     getLeadType(l.status, l.line),
+    stageDate:    new Date().toISOString().slice(0,10),
+    remarketDate: firebase.firestore.FieldValue.delete(),
+    priorStatus:  firebase.firestore.FieldValue.delete(),
+  });
+  // Cancel the pending 3/6/9-month remarket touchpoints — they no longer apply
+  const stale = (DB.tasks||[]).filter(t=>t.type==='remarketing-touchpoint'&&t.leadId===id&&!t.done);
+  if(stale.length){
+    const b = db.batch();
+    stale.forEach(t=>b.update(db.collection('tasks').doc(t.id),{done:true,cancelledReason:'Moved back to pipeline'}));
+    await b.commit();
+  }
+  logActivity('↩️','#ffedd5',`<b>${name}</b> moved back to the pipeline from Remarketing — ${dest}`);
+  toast(`${name} moved to ${dest}`);
 }
 
 // ── SCOREBOARD CALCULATION (THE KEY FIX) ──
@@ -2043,7 +2071,8 @@ function renderRemarketing(){
         <button class="btn btn-primary btn-sm" onclick="annivReturnNow('${l.id}')" title="Resurface now instead of waiting for the date">↩ Return Now</button>
         <button class="btn btn-ghost btn-sm" onclick="annivOpenLead('${l.id}')">Open</button>
         <button class="btn btn-danger btn-sm" onclick="annivNeverContact('${l.id}')" title="Never contact — archive">🚫</button>` : `
-        <button class="btn btn-primary btn-sm" onclick="openRemarketModal('${l.id}','${l._isCsell?'cs':'lead'}')">📅 Set Date</button>
+        ${!l._isCsell?`<button class="btn btn-primary btn-sm" onclick="moveRemarketToPipeline('${l.id}')" title="Move back into the pipeline now">↩ Pipeline</button>`:''}
+        <button class="btn ${l._isCsell?'btn-primary':'btn-ghost'} btn-sm" onclick="openRemarketModal('${l.id}','${l._isCsell?'cs':'lead'}')">📅 Set Date</button>
         ${!l._isCsell?`<button class="btn btn-ghost btn-sm" onclick="openModal('lead',DB.leads.find(x=>x.id==='${l.id}'))">Edit</button>`
           :`<button class="btn btn-ghost btn-sm" onclick="openModal('crosssell',DB.crosssells.find(x=>x.id==='${l.id}'))">Edit</button>`}
         ${!l._isCsell
