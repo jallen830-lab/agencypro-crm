@@ -1280,7 +1280,22 @@ async function autoMoveRemarketedLeads(){
 
 // Manual "↩ Pipeline" button on the Remarketing list: move one lead back right now,
 // without needing a remarket date. Same destination rules as the automatic move.
-async function moveRemarketToPipeline(id){
+async function moveRemarketToPipeline(id, isCsell){
+  if(isCsell){
+    // Closed Lost cross-sell: reopen as Quoted. The cross-sell listener then migrates
+    // it into a real lead on the Cross-Sell pipeline (migrateCrossSellsToLeads).
+    const c = (DB.crosssells||[]).find(x=>x.id===id);
+    if(!c) return;
+    const cname = (c.customerName||'').trim();
+    if(!confirm(`Move ${cname} back to the pipeline now?\n\nThey will appear in: Cross-Sell pipeline`)) return;
+    await db.collection('crosssells').doc(id).update({
+      status:'Quoted',
+      remarketDate: firebase.firestore.FieldValue.delete(),
+    });
+    logActivity('↩️','#ffedd5',`<b>${cname}</b> cross-sell moved back to the pipeline from Remarketing`);
+    toast(`${cname} moved to the Cross-Sell pipeline`);
+    return;
+  }
   const l = DB.leads.find(x=>x.id===id);
   if(!l) return;
   const name = `${l.firstName||''} ${l.lastName||''}`.trim();
@@ -2097,8 +2112,8 @@ function renderRemarketing(){
         <button class="btn btn-primary btn-sm" onclick="annivReturnNow('${l.id}')" title="Resurface now instead of waiting for the date">↩ Return Now</button>
         <button class="btn btn-ghost btn-sm" onclick="annivOpenLead('${l.id}')">Open</button>
         <button class="btn btn-danger btn-sm" onclick="annivNeverContact('${l.id}')" title="Never contact — archive">🚫</button>` : `
-        ${!l._isCsell?`<button class="btn btn-primary btn-sm" onclick="moveRemarketToPipeline('${l.id}')" title="Move back into the pipeline now">↩ Pipeline</button>`:''}
-        <button class="btn ${l._isCsell?'btn-primary':'btn-ghost'} btn-sm" onclick="openRemarketModal('${l.id}','${l._isCsell?'cs':'lead'}')">📅 Set Date</button>
+        <button class="btn btn-primary btn-sm" onclick="moveRemarketToPipeline('${l.id}',${l._isCsell?'true':'false'})" title="Move back into the pipeline now">↩ Pipeline</button>
+        <button class="btn btn-ghost btn-sm" onclick="openRemarketModal('${l.id}','${l._isCsell?'cs':'lead'}')">📅 Set Date</button>
         ${!l._isCsell?`<button class="btn btn-ghost btn-sm" onclick="openModal('lead',DB.leads.find(x=>x.id==='${l.id}'))">Edit</button>`
           :`<button class="btn btn-ghost btn-sm" onclick="openModal('crosssell',DB.crosssells.find(x=>x.id==='${l.id}'))">Edit</button>`}
         ${!l._isCsell
