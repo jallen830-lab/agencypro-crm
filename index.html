@@ -1479,6 +1479,32 @@ function soldPolicyCount(lead){ return leadSoldEntries(lead).length; }
 function allQuotesOf(lead){
   return [...(lead.quotes||[]), ...(lead.soldQuotes||[]), ...(lead.lostQuotes||[])];
 }
+// ── RE-QUOTES ──
+// A quote line added with the lead card's "🔁 Re-quote" button carries its own
+// `requoteDate`. It counts in the Quotes KPIs on THAT date (as one more quote),
+// while the lead's original quotes keep counting on the lead's `quotedDate`.
+// baseQuotesOf = the original quote lines (what quotedDate covers);
+// requoteKpiRows = one KPI row per re-quote line, dated by requoteDate.
+function baseQuotesOf(lead){ return allQuotesOf(lead).filter(q=>!q.requoteDate); }
+// Small purple "🔁 Re-quote" tag shown next to a name in the KPI quote lists
+function requoteTag(q){
+  return q && q.requote ? ' <span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:8px;background:#ede9fe;color:#7c3aed;white-space:nowrap">🔁 Re-quote</span>' : '';
+}
+function requoteKpiRows(){
+  const rows=[];
+  (DB.leads||[]).forEach(l=>{
+    if(l.customerType==='crosssell') return;
+    allQuotesOf(l).forEach(q=>{
+      if(!q.requoteDate) return;
+      rows.push({
+        leadId:l.id, leadName:`${l.firstName||''} ${l.lastName||''}`.trim(), agentId:l.agentId,
+        line:q.line||l.line||'Other', carrier:q.carrier||'', premium:q.premium||0,
+        quotedDate:q.requoteDate, date:q.requoteDate, requote:true
+      });
+    });
+  });
+  return rows;
+}
 
 // ── UTILITIES ──
 function fmt$(n){ return '$'+Number(n||0).toLocaleString(); }
@@ -2308,7 +2334,8 @@ function renderKPIs(){
   // Uses allQuotesOf so a quote that already closed (won or lost) still
   // shows up here even though it's moved off the active quotes array.
   function expandQuotes(lead){
-    const allQuotes = allQuotesOf(lead);
+    // Original quote lines only — re-quote lines are counted separately on their own date
+    const allQuotes = baseQuotesOf(lead);
     if(allQuotes.length){
       return allQuotes.map(q => ({
         leadId:     lead.id,
@@ -2372,8 +2399,9 @@ function renderKPIs(){
     };
   }
   const crossSellQuotes = (DB.crosssells||[]).filter(cs => cs.quotedDate);
-  // Anniversary-pipeline quotes that haven't sold yet (sold ones are already in `leads`)
-  const annivRows = annivKpiQuoteRows();
+  // Anniversary-pipeline quotes that haven't sold yet (sold ones are already in `leads`),
+  // plus re-quote lines (each counted on its own requoteDate)
+  const annivRows = annivKpiQuoteRows().concat(requoteKpiRows());
 
   // ── TODAY ──
   const todayLeads = allLeads.filter(l => wasQuotedOn(l, today));
@@ -2393,7 +2421,7 @@ function renderKPIs(){
   } else {
     todayList.innerHTML = renderKPITable(producers, todayByProd, todayRows)
       + renderKPINameList(todayRows, [
-          {label:'Name',     value:q=>q.leadName||'—'},
+          {label:'Name',     value:q=>(q.leadName||'—')+requoteTag(q)},
           {label:'Line',     value:q=>q.line||'—'},
           {label:'Producer', value:q=>agentName(q.agentId)},
         ]);
@@ -2435,7 +2463,7 @@ function renderKPIs(){
     folioList.innerHTML = renderFolioDailyTable(dayMap, producers, folioByProd, folioRows.length, today)
       + renderKPITable(producers, folioByProd, folioRows, true)
       + renderKPINameList(folioRows, [
-          {label:'Name',     value:q=>q.leadName||'—'},
+          {label:'Name',     value:q=>(q.leadName||'—')+requoteTag(q)},
           {label:'Line',     value:q=>q.line||'—'},
           {label:'Producer', value:q=>agentName(q.agentId)},
           {label:'Date',     value:q=>fmtDate(q.quotedDate||q.date)},
@@ -2498,8 +2526,9 @@ function folioKpiStats(start, end){
     let quotedIn = false;
     if(l.quotedDate) quotedIn = inR(l.quotedDate);
     else if(['Quoted','Closed Won','Quote Not Closed','Closed Lost'].includes(l.status)) quotedIn = inR(l.date);
-    if(quotedIn) add(l.agentId, 'quotes', Math.max(1, allQuotesOf(l).length));
+    if(quotedIn) add(l.agentId, 'quotes', Math.max(1, baseQuotesOf(l).length));
   });
+  requoteKpiRows().forEach(q=>{ if(inR(q.quotedDate)) add(q.agentId, 'quotes'); });
   (DB.crosssells||[]).forEach(cs=>{ if(cs.quotedDate && inR(cs.quotedDate)) add(cs.agentId, 'quotes'); });
   annivKpiQuoteRows().forEach(q=>{ if(inR(q.quotedDate)) add(q.agentId, 'quotes'); });
   soldEntries(DB.leads.filter(l=>!(l.customerType==='existing' && !l.crossSellRef))).forEach(s=>{
@@ -2695,7 +2724,7 @@ function sendDailyReport(){
     const getProdName = id => producers.find(p=>p.id===id)?.name||'Unassigned';
 
     function expandQ(lead){
-      const allQuotes = allQuotesOf(lead);
+      const allQuotes = baseQuotesOf(lead);
       if(allQuotes.length) return allQuotes.map(q=>({
         leadName:`${lead.firstName||''} ${lead.lastName||''}`.trim(),
         agentId:lead.agentId, line:q.line||lead.line||'Other', premium:q.premium||0
@@ -2711,7 +2740,7 @@ function sendDailyReport(){
 
     // ── TODAY ──
     const todayQuotedLeads  = allLeads.filter(l=>l.quotedDate===today);
-    const annivRows         = annivKpiQuoteRows();
+    const annivRows         = annivKpiQuoteRows().concat(requoteKpiRows());
     const todayQuoteRows    = todayQuotedLeads.flatMap(expandQ).concat(annivRows.filter(q=>q.quotedDate===today));
     const todaySoldEntries  = allSoldEntries.filter(e=>e.closedDate===today);
     const todayPolicies     = todaySoldEntries.length;
@@ -2785,7 +2814,7 @@ function sendDailyReport(){
       body += pad('Customer',22)+pad('Line',16)+'Producer\n';
       body += line(56)+'\n';
       todayQuoteRows.forEach(q=>{
-        body += pad(q.leadName.slice(0,21),22)+pad((q.line||'—').slice(0,15),16)+getProdName(q.agentId)+'\n';
+        body += pad(q.leadName.slice(0,21),22)+pad(((q.line||'—')+(q.requote?' (re-quote)':'')).slice(0,15),16)+getProdName(q.agentId)+'\n';
       });
     } else {
       body += 'No quotes entered today.\n';
@@ -4589,6 +4618,7 @@ function leadForm(d, defaultLeadType){
     </div>
     <div id="quotes-container">${quoteRows}</div>
     <button class="add-row-btn" onclick="addQuoteRow()">+ Add Another Quote</button>
+    ${ed?`<button class="add-row-btn" onclick="addQuoteRow(true)" title="Quoting this lead again (e.g. a new product)? A re-quote counts as a new quote in the KPIs, dated today.">🔁 Re-quote (counts as a new quote)</button>`:''}
 
     <div class="form-group"><label class="form-label">Notes</label><textarea class="form-input" id="l-nt" rows="3">${ed?d.notes:''}</textarea></div>
     <div class="modal-actions">
@@ -4621,7 +4651,8 @@ function buildQuoteRow(q, i){
   return `<div class="quote-row" id="qrow-${i}">
     <div class="quote-row-header">
       <span>Quote ${i+1}</span>
-      ${i>0?`<button class="remove-btn" onclick="removeQuoteRow(${i})" title="Remove this quote">✕</button>`:'<span></span>'}
+      ${q.requoteDate?`<span style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:#7c3aed">🔁 Re-quote — counts as a new quote on <input type="date" class="form-input qr-requote-date" value="${q.requoteDate}" style="width:auto;padding:2px 6px;font-size:11px"></span>`:''}
+      ${(i>0||q.requoteDate)?`<button class="remove-btn" onclick="removeQuoteRow(${i})" title="Remove this quote">✕</button>`:'<span></span>'}
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
       <div class="form-group"><label class="form-label">Line of Business</label>
@@ -4657,11 +4688,13 @@ function buildQuoteRow(q, i){
 }
 
 let quoteRowCount = 1;
-function addQuoteRow(){
+function addQuoteRow(isRequote){
   const container = document.getElementById('quotes-container');
   const i = container.querySelectorAll('.quote-row').length;
   const div = document.createElement('div');
-  div.innerHTML = buildQuoteRow({line:'Auto',carrier:'',premium:'',notes:'',currentCarrier:'',renewalDate:'',status:''}, i);
+  const q = {line:'Auto',carrier:'',premium:'',notes:'',currentCarrier:'',renewalDate:'',status:''};
+  if(isRequote===true) q.requoteDate = new Date().toISOString().slice(0,10);
+  div.innerHTML = buildQuoteRow(q, i);
   container.appendChild(div.firstChild);
 }
 function removeQuoteRow(i){
@@ -4679,15 +4712,21 @@ function removeQuoteRow(i){
 
 function collectQuotes(){
   const rows = document.querySelectorAll('#quotes-container .quote-row');
-  return Array.from(rows).map(row=>({
-    line:    row.querySelector('.qr-line')?.value||'Auto',
-    carrier: row.querySelector('.qr-carrier')?.value.trim()||'',
-    premium: Number(row.querySelector('.qr-premium')?.value)||0,
-    notes:   row.querySelector('.qr-notes')?.value.trim()||'',
-    currentCarrier: row.querySelector('.qr-currcarrier')?.value.trim()||'',
-    renewalDate:    row.querySelector('.qr-renewal')?.value||'',
-    status:  row.querySelector('.qr-status')?.value||'',
-  })).filter(q=>q.carrier||q.premium||q.currentCarrier||q.renewalDate||q.status);
+  return Array.from(rows).map(row=>{
+    const q = {
+      line:    row.querySelector('.qr-line')?.value||'Auto',
+      carrier: row.querySelector('.qr-carrier')?.value.trim()||'',
+      premium: Number(row.querySelector('.qr-premium')?.value)||0,
+      notes:   row.querySelector('.qr-notes')?.value.trim()||'',
+      currentCarrier: row.querySelector('.qr-currcarrier')?.value.trim()||'',
+      renewalDate:    row.querySelector('.qr-renewal')?.value||'',
+      status:  row.querySelector('.qr-status')?.value||'',
+    };
+    // Re-quote lines keep their own date (only present when the row is a re-quote)
+    const rqRow = row.querySelector('.qr-requote-date');
+    if(rqRow) q.requoteDate = rqRow.value || new Date().toISOString().slice(0,10);
+    return q;
+  }).filter(q=>q.carrier||q.premium||q.currentCarrier||q.renewalDate||q.status);
 }
 
 // ── PER-QUOTE OUTCOMES ───────────────────────────────────────────────

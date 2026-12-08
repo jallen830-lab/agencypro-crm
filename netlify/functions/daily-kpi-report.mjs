@@ -135,9 +135,24 @@ const isGenuineLead = l => !l.customerType;
 // off to soldQuotes/lostQuotes once decided — so a quote that closed the
 // same day it was entered still shows up in "quotes entered" lists.
 const allQuotesOf = l => [...(l.quotes||[]), ...(l.soldQuotes||[]), ...(l.lostQuotes||[])];
+// Re-quote lines (added via the lead card's "Re-quote" button) carry their own
+// `requoteDate` and count on THAT date; the lead's original quote lines keep
+// counting on `quotedDate`. Mirrors baseQuotesOf()/requoteKpiRows() in index.html.
+const baseQuotesOf = l => allQuotesOf(l).filter(q => !q.requoteDate);
+const requoteRows = leads => {
+  const rows = [];
+  leads.forEach(l => {
+    if (l.customerType === 'crosssell') return;
+    const name = `${l.firstName||''} ${l.lastName||''}`.trim();
+    allQuotesOf(l).forEach(q => {
+      if (q.requoteDate) rows.push({name, agentId: l.agentId, line: q.line||l.line||'Other', premium: q.premium||0, date: q.requoteDate, requote: true});
+    });
+  });
+  return rows;
+};
 const expandQ   = l => {
   const name = `${l.firstName||''} ${l.lastName||''}`.trim();
-  const allQuotes = allQuotesOf(l);
+  const allQuotes = baseQuotesOf(l);
   if (allQuotes.length) return allQuotes.map(q=>({name,agentId:l.agentId,line:q.line||l.line||'Other',premium:q.premium||0}));
   return [{name,agentId:l.agentId,line:l.line||'Other',premium:l.premium||0}];
 };
@@ -191,7 +206,7 @@ export default async function handler() {
     firestoreGetDoc(projectId, apiKey, 'settings/agency'),
     firestoreGet(projectId, apiKey, 'anniversaryLeads').catch(e => { console.warn('[kpi] anniversaryLeads unavailable — quotes will exclude them:', e.message); return []; }),
   ]);
-  const annivRows = annivQuoteRows(anniversary);
+  const annivRows = annivQuoteRows(anniversary).concat(requoteRows(leads)); // anniversary quotes + re-quotes (both dated by `date`)
   const csQuoted = crosssells.filter(cs => cs.quotedDate);
 
   const getProd = id => producers.find(p=>p.id===id)?.name || 'Unassigned';
@@ -276,7 +291,7 @@ export default async function handler() {
   txt+=`NEW LEADS TODAY (${tNewLeads.length})\n${ln(60)}\n`;
   if(tNewLeads.length){txt+=pad('Customer',24)+pad('Source',16)+'Producer\n'+ln(60)+'\n';tNewLeads.forEach(l=>{txt+=pad(`${l.firstName||''} ${l.lastName||''}`.trim().slice(0,23),24)+pad((l.source||'—').slice(0,15),16)+getProd(l.agentId)+'\n';});}else{txt+='No new leads entered today.\n';}
   txt+=`\nQUOTES TODAY (${tqRows.length})\n${ln(60)}\n`;
-  if(tqRows.length){txt+=pad('Customer',24)+pad('Line',16)+'Producer\n'+ln(60)+'\n';tqRows.forEach(q=>{txt+=pad(q.name.slice(0,23),24)+pad((q.line||'—').slice(0,15),16)+getProd(q.agentId)+'\n';});}else{txt+='No quotes today.\n';}
+  if(tqRows.length){txt+=pad('Customer',24)+pad('Line',16)+'Producer\n'+ln(60)+'\n';tqRows.forEach(q=>{txt+=pad(q.name.slice(0,23),24)+pad(((q.line||'—')+(q.requote?' (re-quote)':'')).slice(0,15),16)+getProd(q.agentId)+'\n';});}else{txt+='No quotes today.\n';}
   txt+=`\nPOLICIES SOLD TODAY (${tPol})\n${ln(60)}\n`;
   if(tSold.length){txt+=pad('Customer',22)+pad('Line',12)+pad('Premium',10)+'Producer\n'+ln(60)+'\n';tSold.forEach(q=>{txt+=pad(`${q.lead.firstName||''} ${q.lead.lastName||''}`.trim().slice(0,21),22)+pad((q.line||'—').slice(0,11),12)+pad(fmtDol(q.premium||0),10)+getProd(q.lead.agentId)+'\n';});}else{txt+='No policies sold today.\n';}
   txt+=`\n${'='.repeat(60)}\nSent by AgencyPro CRM — Allen Insurance Agency, Colleyville TX\n`;
@@ -297,7 +312,7 @@ export default async function handler() {
     : '<tr><td colspan="3" style="padding:12px;color:#94a3b8;text-align:center;font-style:italic">No new leads entered today</td></tr>';
 
   const qRows = tqRows.length
-    ? tqRows.map(q=>`<tr><td style="padding:6px 12px;border-bottom:1px solid #e2e8f0">${q.name}</td><td style="padding:6px 12px;border-bottom:1px solid #e2e8f0">${q.line}</td><td style="padding:6px 12px;border-bottom:1px solid #e2e8f0">${getProd(q.agentId)}</td></tr>`).join('')
+    ? tqRows.map(q=>`<tr><td style="padding:6px 12px;border-bottom:1px solid #e2e8f0">${q.name}</td><td style="padding:6px 12px;border-bottom:1px solid #e2e8f0">${q.line}${q.requote?' <span style="font-size:10px;font-weight:700;color:#7c3aed">(re-quote)</span>':''}</td><td style="padding:6px 12px;border-bottom:1px solid #e2e8f0">${getProd(q.agentId)}</td></tr>`).join('')
     : '<tr><td colspan="3" style="padding:12px;color:#94a3b8;text-align:center;font-style:italic">No quotes today</td></tr>';
 
   const cRows = tSold.length
