@@ -2609,7 +2609,7 @@ function renderFolioHistory(){
     )}
     <div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin:16px 0 8px">Prime KPIs (Farmers new business)</div>
     ${grid(PRIME_KPI_DEFS.map(def=>{
-      const actual = s.prime[def.key], target = Number(targets[def.field])||0;
+      const actual = s.prime[def.key], target = agencyTargetFor(def.field, targets);
       const sub = (target ? `${Math.round(Math.min(actual/target,1)*100)}% of ${target} target` : 'no target set')
         + (ps ? ' &bull; ' + delta(actual, ps.prime[def.key]) : '');
       return tile(def.label, actual, sub, def.color);
@@ -3647,11 +3647,25 @@ function renderScoreboard(){
 // Only counts policies where the quote's Carrier is Farmers — producers
 // must type "Farmers" in the Carrier field for a quote to count here.
 const PL_SPECIALTY_LINES = ['Auto','Home','Umbrella','Specialty','Wind/Hail Buydown','Bundle'];
+// 2027 agency targets (from the agency's "Targets → YTD Targets" sheet), new-business
+// POLICY counts per folio month, starting with the folio that opens Dec 18, 2026.
+// Only the Jan column has been entered, so it is used for every folio month. When the
+// other months are known, turn this into a per-month lookup (see agencyTargetFor).
+// A target typed into the card's box is saved to settings and overrides these.
+const AUTO_HOME_LINES = ['Auto','Home','Bundle'];
+const SPEC_UMB_LINES  = ['Umbrella','Specialty'];
+const AGENCY_TARGET_DEFAULTS = { autoHomeNB:30, specUmbNB:10, businessNB:3, lifeFFSNB:3 };
 const PRIME_KPI_DEFS = [
-  { key:'plSpecialty', field:'plSpecialtyNB', label:'PL & Specialty NB', color:'#0ea5a0' },
-  { key:'lifeIP',      field:'lifeIP',        label:'Life I&P',          color:'#8b5cf6' },
-  { key:'biNB',        field:'biNB',          label:'BI NB',             color:'#f59e0b' },
+  { key:'autoHome', field:'autoHomeNB', label:'Auto & Home NB',         color:'#0ea5a0' },
+  { key:'specUmb',  field:'specUmbNB',  label:'Specialty & Umbrella NB', color:'#3b82f6' },
+  { key:'biNB',     field:'businessNB', label:'Business Insurance NB',   color:'#f59e0b' },
+  { key:'lifeFFS',  field:'lifeFFSNB',  label:'Life & FFS NB',           color:'#8b5cf6' },
 ];
+// Saved value (even 0) wins; otherwise the 2027 default for that category.
+function agencyTargetFor(field, saved){
+  const v = (saved||{})[field];
+  return (v===undefined || v===null || v==='') ? (AGENCY_TARGET_DEFAULTS[field]||0) : (Number(v)||0);
+}
 function isFarmersCarrier(carrier){
   return String(carrier||'').toLowerCase().includes('farmers');
 }
@@ -3666,7 +3680,7 @@ function isPersonalLinesCarrier(carrier){
 // Current-folio-period agency-wide counts of new-business policies by KPI bucket, sold quotes only
 function primeFolioCounts(folio = getCurrentFolioPeriod()){
   const end = new Date(folio.periodEnd); end.setHours(23,59,59,999);
-  const counts = { plSpecialty:0, lifeIP:0, biNB:0 };
+  const counts = { autoHome:0, specUmb:0, biNB:0, lifeFFS:0 };
   DB.leads.forEach(l=>{
     if(l.customerType==='existing' && !l.crossSellRef) return; // new business only, matches calcProducerStats convention
     // Sold quotes only, each dated by its own closedDate — see leadSoldEntries.
@@ -3675,9 +3689,10 @@ function primeFolioCounts(folio = getCurrentFolioPeriod()){
       const d = new Date(q.closedDate+'T00:00:00');
       if(d < folio.periodStart || d > end) return;
       const line = q.line || l.line;
-      if(line==='Life'){ if(isFarmersCarrier(q.carrier)) counts.lifeIP++; }
+      if(line==='Life'){ if(isFarmersCarrier(q.carrier)) counts.lifeFFS++; }
       else if(line==='Commercial'){ if(isFarmersCarrier(q.carrier)) counts.biNB++; }
-      else if(PL_SPECIALTY_LINES.includes(line)){ if(isPersonalLinesCarrier(q.carrier)) counts.plSpecialty++; }
+      else if(AUTO_HOME_LINES.includes(line)){ if(isPersonalLinesCarrier(q.carrier)) counts.autoHome++; }
+      else if(SPEC_UMB_LINES.includes(line)){ if(isPersonalLinesCarrier(q.carrier)) counts.specUmb++; }
     });
   });
   return counts;
@@ -3687,7 +3702,7 @@ function calcPrimeScorecard(){
   const targets = (DB.settings && DB.settings.primeTargets) || {};
   return { kpis: PRIME_KPI_DEFS.map(def=>{
     const actual = counts[def.key];
-    const target = Number(targets[def.field])||0;
+    const target = agencyTargetFor(def.field, targets);
     const pct = target>0 ? Math.min(actual/target,1)*100 : 0;
     return { ...def, actual, target, pct };
   }) };

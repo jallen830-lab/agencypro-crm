@@ -75,19 +75,30 @@ const isPersonalLinesCarrier = carrier => {
   const c = String(carrier||'').toLowerCase();
   return c.includes('farmers') || c.includes('bristol west') || c.includes('bw') || c.includes('foremost');
 };
+// 2027 targets (agency "Targets → YTD Targets" sheet; only the Jan column is entered,
+// so it applies to every folio month). Mirrors AGENCY_TARGET_DEFAULTS in index.html.
+const AUTO_HOME_LINES = ['Auto','Home','Bundle'];
+const SPEC_UMB_LINES  = ['Umbrella','Specialty'];
+const AGENCY_TARGET_DEFAULTS = { autoHomeNB: 30, specUmbNB: 10, businessNB: 3, lifeFFSNB: 3 };
+const agencyTarget = (t, field) => {
+  const v = t[field];
+  return (v === undefined || v === null || v === '') ? AGENCY_TARGET_DEFAULTS[field] : (Number(v) || 0);
+};
 function calcAgencyGoals(soldFolioEntries, primeTargets) {
-  const counts = { plSpecialty: 0, lifeIP: 0, biNB: 0 };
+  const counts = { autoHome: 0, specUmb: 0, biNB: 0, lifeFFS: 0 };
   soldFolioEntries.forEach(q => {
     const line = q.line || q.lead.line;
-    if (line === 'Life') { if (isFarmersCarrier(q.carrier)) counts.lifeIP++; }
+    if (line === 'Life') { if (isFarmersCarrier(q.carrier)) counts.lifeFFS++; }
     else if (line === 'Commercial') { if (isFarmersCarrier(q.carrier)) counts.biNB++; }
-    else if (PL_SPECIALTY_LINES.includes(line)) { if (isPersonalLinesCarrier(q.carrier)) counts.plSpecialty++; }
+    else if (AUTO_HOME_LINES.includes(line)) { if (isPersonalLinesCarrier(q.carrier)) counts.autoHome++; }
+    else if (SPEC_UMB_LINES.includes(line)) { if (isPersonalLinesCarrier(q.carrier)) counts.specUmb++; }
   });
   const t = primeTargets || {};
   return [
-    { label: 'PL & Specialty NB', actual: counts.plSpecialty, target: Number(t.plSpecialtyNB) || 0 },
-    { label: 'Life I&P',          actual: counts.lifeIP,      target: Number(t.lifeIP) || 0 },
-    { label: 'BI NB',             actual: counts.biNB,        target: Number(t.biNB) || 0 },
+    { label: 'Auto & Home NB',          actual: counts.autoHome, target: agencyTarget(t, 'autoHomeNB') },
+    { label: 'Specialty & Umbrella NB', actual: counts.specUmb,  target: agencyTarget(t, 'specUmbNB') },
+    { label: 'Business Insurance NB',   actual: counts.biNB,     target: agencyTarget(t, 'businessNB') },
+    { label: 'Life & FFS NB',           actual: counts.lifeFFS,  target: agencyTarget(t, 'lifeFFSNB') },
   ];
 }
 
@@ -278,7 +289,7 @@ export default async function handler() {
   txt += `AGENCY GOALS — THIS FOLIO (Farmers/BW/Foremost)\n${ln(60)}\n`;
   agencyGoals.forEach(g=>{
     const pct = g.target>0 ? Math.round((g.actual/g.target)*100) : 0;
-    txt += pad(g.label, 20) + pad(`${g.actual} / ${g.target}`, 10) + `${pct}%\n`;
+    txt += pad(g.label, 26) + pad(`${g.actual} / ${g.target}`, 10) + `${pct}%\n`;
   });
   txt += '\n';
   txt += `PRODUCER BREAKDOWN\n${ln(60)}\n`;
