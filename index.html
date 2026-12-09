@@ -1501,6 +1501,15 @@ function allQuotesOf(lead){
 // baseQuotesOf = the original quote lines (what quotedDate covers);
 // requoteKpiRows = one KPI row per re-quote line, dated by requoteDate.
 function baseQuotesOf(lead){ return allQuotesOf(lead).filter(q=>!q.requoteDate); }
+// Open quote lines whose premium should count on the lead card / pipeline. Once a
+// lead has been re-quoted, the re-quote replaces the older open quote(s): only the
+// lines from the most recent re-quote date count (several lines on one day all count).
+function premiumQuotesOf(openQuotes){
+  const rq = (openQuotes||[]).filter(q=>q.requoteDate);
+  if(!rq.length) return openQuotes||[];
+  const latest = rq.map(q=>q.requoteDate).sort().pop();
+  return rq.filter(q=>q.requoteDate===latest);
+}
 // Small purple "🔁 Re-quote" tag shown next to a name in the KPI quote lists
 function requoteTag(q){
   return q && q.requote ? ' <span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:8px;background:#ede9fe;color:#7c3aed;white-space:nowrap">🔁 Re-quote</span>' : '';
@@ -4552,7 +4561,7 @@ function leadForm(d, defaultLeadType){
   const LP = {Auto:['#dbeafe','#1d4ed8'],Home:['#ccfbf1','#0f766e'],Life:['#fef3c7','#b45309'],Commercial:['#ede9fe','#6d28d9'],Umbrella:['#e0e7ff','#4338ca'],Specialty:['#fce7f3','#be185d'],'Wind/Hail Buydown':['#cffafe','#0e7490']};
   const lp = (t,bg,fg) => `<span style="font-size:11px;font-weight:600;padding:2px 8px;border-radius:8px;background:${bg};color:${fg}">${annivEsc(t)}</span>`;
   const ago = iso => { if(!iso) return ''; const n=-daysUntil(iso); return `${fmtDate(iso)} (${n<=0?'today':n+' days ago'})`; };
-  const allQ = ed ? [...(d.quotes||[]),...(d.soldQuotes||[])] : [];
+  const allQ = ed ? [...premiumQuotesOf(d.quotes||[]),...(d.soldQuotes||[])] : [];
   const quotedTotal = allQ.reduce((s,q)=>s+(Number(q.premium)||0),0);
   const info = (label,val) => val ? `<div style="font-size:12px;margin-bottom:3px"><span style="color:var(--muted);display:inline-block;width:118px">${label}</span>${val}</div>` : '';
   const header = ed
@@ -4795,7 +4804,7 @@ async function saveLead(id){
   const remainingQuotes = quotes.filter(q=>!(q.status==='closed-won'||q.status==='sold') && !quoteIsLost(q));
   const soldQuotes = [...(prevLead?.soldQuotes||[]), ...newlyWonQuotes];
   const lostQuotes = [...(prevLead?.lostQuotes||[]), ...newlyLostQuotes];
-  const totalPremium = remainingQuotes.reduce((s,q)=>s+(q.premium||0),0) + soldQuotes.reduce((s,q)=>s+(q.premium||0),0);
+  const totalPremium = premiumQuotesOf(remainingQuotes).reduce((s,q)=>s+(q.premium||0),0) + soldQuotes.reduce((s,q)=>s+(q.premium||0),0);
 
   const data={
     firstName:fn, lastName:ln,
