@@ -750,6 +750,15 @@ select.form-input{cursor:pointer}
           ✅ <strong>Scoreboard auto-calculates</strong> from your actual Closed Won leads in real time — no manual entry needed.
         </div>
 
+        <!-- 2027 PRIME SCORE -->
+        <div class="card" style="margin-bottom:20px">
+          <div class="card-header">
+            <div class="card-title">⭐ 2027 Prime Score — <span id="prime2027-label"></span></div>
+            <div style="font-size:11px;color:var(--muted)">10 points &bull; Prime = 7.0 points (70%) &bull; policy targets are year-to-date, counted from the folio that opens Dec 18, 2026</div>
+          </div>
+          <div id="prime2027-content"></div>
+        </div>
+
         <!-- AGENCY GOALS -->
         <div style="font-size:12px;font-weight:700;color:var(--navy);text-transform:uppercase;letter-spacing:.6px;margin:4px 0 10px">🏢 Agency Goals</div>
         <div class="card" style="margin-bottom:20px">
@@ -3631,6 +3640,7 @@ function renderScoreboard(){
   // Stage 6 — Prime Scorecard
   try { renderPrimeScorecard(); } catch(e){ console.error('Prime Scorecard error:',e); }
   try { renderAscpScorecard(); } catch(e){ console.error('ASCP Scorecard error:',e); }
+  try { renderPrimeScore2027(); } catch(e){ console.error('Prime Score error:',e); }
 }
 
 // ── AGENCY GOALS (Farmers Prime KPIs, folio-period, Farmers carrier only) ──
@@ -3733,7 +3743,7 @@ function renderPrimeScorecard(){
   </div>`;
 }
 async function setPrimeTarget(field, value){
-  await db.collection('settings').doc('agency').set({ [`primeTargets.${field}`]: Number(value)||0 }, {merge:true});
+  await db.collection('settings').doc('agency').set({ primeTargets:{ [field]: Number(value)||0 } }, {merge:true});
   toast('Target updated');
 }
 
@@ -3873,6 +3883,163 @@ function renderAscpScorecard(){
   }
   html += `<div style="font-size:10px;color:var(--muted);margin-top:10px">Counts sold Farmers / Bristol West / Foremost personal-lines quotes (Life &amp; BI: Farmers only) by closed date. The CRM doesn't track cancellations, so Farmers' net-of-cancellations figures may be a little lower. Farmers also excludes rewrites and reinstatements, which the CRM can't tell apart.</div></div>`;
   el.innerHTML = html;
+}
+
+// ── 2027 PRIME SCORE ──────────────────────────────────────────────────
+// From "The Allen Insurance Agency — 2027 Prime Score Spec" (Farmers 2027 Prime
+// targets & scoring sheet). 10 points total, Prime = 70% (7.0 points).
+//   points earned = point value × (YTD result ÷ YTD target)
+// Policy targets are YEAR-TO-DATE (cumulative from the folio opening Dec 18, 2026).
+// The monthly target is the same every month, so the YTD target is monthly × months
+// (Auto & Home 30/mo, Specialty & Umbrella 10/mo, BI and Life 3/mo — confirmed by
+// Jason). The Farmers sheet showed 11 for April, but the agency target is a flat 3/mo.
+const psRamp = per => Object.fromEntries(Array.from({length:12}, (_,i)=>[i+1, per*(i+1)]));
+// Counts reuse primeFolioCounts (same line/carrier rules as the Agency Goals card).
+// Loss Ratio Score and Licensed & Appointed Staff are typed in by hand each month
+// (stored in settings/agency → primeScore.months["2027-MM"]).
+const PRIME_SCORE_2027 = {
+  startISO: '2026-12-18',
+  totalPoints: 10, primePct: 0.70,
+  lossTarget: 95, lossPoints: 1,
+  staffTarget: 4, staffPoints: 2,
+  cats: [
+    { key:'autoHome', label:'Auto & Home NB',          points:4, ytd:psRamp(30) },
+    { key:'specUmb',  label:'Specialty & Umbrella NB', points:1, ytd:psRamp(10) },
+    { key:'biNB',     label:'Business Insurance NB',   points:1, ytd:psRamp(3) },
+    { key:'lifeFFS',  label:'Life & FFS NB',           points:1, ytd:psRamp(3) },
+  ],
+  levels: [['Prime',0.70],['★★★★★',0.55],['★★★★',0.40],['★★★',0.25],['★★',0.10],['★',0]],
+};
+let primeScoreMonth = null;
+function primeScoreMonths(){ return Object.keys(PRIME_SCORE_2027.cats[0].ytd).map(Number); }
+function primeScoreDefaultMonth(){
+  const ms = primeScoreMonths(), p = getCurrentFolioPeriod();
+  const y = p.periodEnd.getFullYear();
+  if(y===2027) return Math.min(p.periodEnd.getMonth()+1, Math.max(...ms));
+  return y>2027 ? Math.max(...ms) : Math.min(...ms);
+}
+function primeScoreSettings(){
+  const s = (DB.settings && DB.settings.primeScore && DB.settings.primeScore.settings) || {};
+  return { cap: s.cap!==false, partial: s.partial!==false };   // both default ON until confirmed
+}
+function primeScoreInputs(m){
+  const all = (DB.settings && DB.settings.primeScore && DB.settings.primeScore.months) || {};
+  return all['2027-'+String(m).padStart(2,'0')] || {};
+}
+// Pure scoring math (no DOM) — counts: {autoHome,specUmb,biNB,lifeFFS}; inp: {lossRatio,staff}
+function primeScoreCompute(m, counts, inp, st){
+  const P = PRIME_SCORE_2027;
+  const frac = (v,t) => t>0 ? (st.cap ? Math.min(v/t,1) : v/t) : 0;
+  const rows = P.cats.map(c=>{
+    const target = c.ytd[m], result = counts[c.key]||0, pctTo = frac(result,target);
+    return { label:c.label, kind:'count', result, target, pctTo, points:c.points, earned:c.points*pctTo };
+  });
+  const loss = (inp.lossRatio===null||inp.lossRatio===undefined||inp.lossRatio==='') ? null : Number(inp.lossRatio);
+  const lossPct = loss===null ? 0 : (st.partial ? frac(loss,P.lossTarget) : (loss>=P.lossTarget?1:0));
+  rows.push({ label:'Prior Month Loss Ratio Score', kind:'loss', result:loss, target:P.lossTarget, pctTo:lossPct, points:P.lossPoints, earned:P.lossPoints*lossPct });
+  const staff = (inp.staff===null||inp.staff===undefined||inp.staff==='') ? null : Number(inp.staff);
+  const staffPct = staff===null ? 0 : frac(staff,P.staffTarget);
+  rows.push({ label:'Licensed & Appointed Staff', kind:'staff', result:staff, target:P.staffTarget, pctTo:staffPct, points:P.staffPoints, earned:P.staffPoints*staffPct });
+  const total = rows.reduce((s,r)=>s+r.earned,0);
+  const pct = Math.round(total/P.totalPoints*10000)/10000;
+  const level = P.levels.find(l=>pct>=l[1]-1e-9)[0];
+  return { rows, total, pct, level, toPrime: Math.max(0, P.primePct*P.totalPoints - total) };
+}
+function renderPrimeScore2027(){
+  const el = document.getElementById('prime2027-content');
+  if(!el) return;
+  const P = PRIME_SCORE_2027;
+  const months = primeScoreMonths();
+  if(!primeScoreMonth || !months.includes(primeScoreMonth)) primeScoreMonth = primeScoreDefaultMonth();
+  const m = primeScoreMonth;
+  const f = folioPeriodEndingOn(new Date(2027, m-1, folioCloseDay(2027, m)));
+  const ytdStart = new Date(P.startISO+'T00:00:00');
+  const counts = primeFolioCounts({ periodStart:ytdStart, periodEnd:f.periodEnd });
+  const st = primeScoreSettings(), inp = primeScoreInputs(m);
+  const r = primeScoreCompute(m, counts, inp, st);
+  const mName = d => d.toLocaleDateString('en-US',{month:'short',year:'numeric'});
+  const monthLbl = new Date(2027,m-1,1).toLocaleDateString('en-US',{month:'long',year:'numeric'});
+  const lossMonth = mName(new Date(2027, m-2, 1));
+  const lbl = document.getElementById('prime2027-label'); if(lbl) lbl.textContent = monthLbl + ' YTD';
+  const today = new Date(); today.setHours(0,0,0,0);
+  const started = today >= ytdStart;
+  const fEnd = f.periodEnd.toLocaleDateString('en-US',{month:'short',day:'numeric'});
+  const levelColor = r.level==='Prime' ? '#16a34a' : r.pct>=0.40 ? '#f59e0b' : '#64748b';
+  const stat = (t,v,sub,c) => `<div style="background:#f8fafc;border-radius:8px;padding:10px 12px;border-left:4px solid ${c}">
+      <div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.3px">${t}</div>
+      <div style="font-size:22px;font-weight:800;color:var(--text);line-height:1.2">${v}</div>
+      <div style="font-size:11px;color:var(--muted);margin-top:2px">${sub}</div></div>`;
+  const pctTxt = x => Math.round(x*1000)/10 + '%';
+  const num = x => Math.round(x*100)/100;
+  const inputBox = (field, val, w, step) => `<input type="number" step="${step}" value="${val===null||val===undefined?'':val}" placeholder="enter" style="width:${w}px;padding:2px 4px;border:1px solid var(--border);border-radius:4px;font-size:12px" onchange="setPrimeScoreInput(${m},'${field}',this.value)">`;
+  const body = r.rows.map(x=>{
+    let resultCell, targetCell, pace = '';
+    if(x.kind==='count'){
+      resultCell = x.result; targetCell = x.target;
+      const need = Math.max(0, x.target - x.result);
+      pace = need>0 ? `${need} more by ${fEnd}` : '<span style="color:#16a34a;font-weight:600">On target ✓</span>';
+    } else if(x.kind==='loss'){
+      resultCell = inputBox('lossRatio', x.result, 64, '0.1') + '%'; targetCell = x.target + '%';
+      pace = `<span style="color:var(--muted)">${lossMonth} report</span>`;
+    } else {
+      resultCell = inputBox('staff', x.result, 52, '1'); targetCell = x.target;
+      pace = '<span style="color:var(--muted)">manual</span>';
+    }
+    const barPct = Math.max(0, Math.min(1, x.pctTo))*100;
+    return `<tr>
+      <td style="padding:8px 12px;font-weight:600">${x.label}</td>
+      <td style="padding:8px 12px;text-align:center">${resultCell}</td>
+      <td style="padding:8px 12px;text-align:center">${targetCell}</td>
+      <td style="padding:8px 12px;min-width:110px"><div style="font-size:12px;margin-bottom:3px">${pctTxt(x.pctTo)}</div>
+        <div style="background:var(--border);border-radius:3px;height:5px;overflow:hidden"><div style="height:5px;background:${x.pctTo>=1?'#16a34a':'#0ea5a0'};width:${barPct}%"></div></div></td>
+      <td style="padding:8px 12px;text-align:center">${x.points}</td>
+      <td style="padding:8px 12px;text-align:center;font-weight:700">${num(x.earned)}</td>
+      <td style="padding:8px 12px;font-size:12px">${pace}</td>
+    </tr>`;
+  }).join('');
+  const th = (t,left) => `<th style="padding:8px 12px;text-align:${left?'left':'center'};color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.5px">${t}</th>`;
+  el.innerHTML = `<div style="padding:12px">
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+      <label style="font-size:12px;color:var(--muted)">Scoreboard month
+        <select class="form-input" style="width:140px;font-size:12px;display:inline-block;margin-left:6px" onchange="primeScoreMonth=Number(this.value);renderPrimeScore2027()">
+          ${months.map(x=>`<option value="${x}"${x===m?' selected':''}>${new Date(2027,x-1,1).toLocaleDateString('en-US',{month:'long',year:'numeric'})}</option>`).join('')}
+        </select></label>
+      <span style="font-size:11px;color:var(--muted)">Counting ${ytdStart.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})} – ${f.periodEnd.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}</span>
+    </div>
+    ${started ? '' : `<div style="padding:8px 12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;font-size:12px;margin-bottom:10px">⏳ Counting starts <strong>Dec 18, 2026</strong>. Until then every policy count is 0.</div>`}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px">
+      ${stat('Total Points', num(r.total)+' <span style="font-size:13px;font-weight:500;color:var(--muted)">/ '+P.totalPoints+'</span>', 'Prime needs '+(P.primePct*P.totalPoints).toFixed(1), '#0ea5a0')}
+      ${stat('Points %', pctTxt(r.pct), 'of 10 points', '#3b82f6')}
+      ${stat('Achievement Level', `<span style="color:${levelColor}">${r.level}</span>`, 'Prime = 70% or more', levelColor)}
+      ${stat('Points to Prime', r.toPrime>0 ? num(r.toPrime) : '0 🎉', r.toPrime>0 ? 'more points needed' : 'Prime reached', '#8b5cf6')}
+    </div>
+    <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead><tr style="border-bottom:2px solid var(--border)">${th('Category',true)}${th('YTD Result')}${th('YTD Target')}${th('% to Target')}${th('Point Value')}${th('Points')}${th('Still needed')}</tr></thead>
+      <tbody>${body}</tbody>
+    </table></div>
+    <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;font-size:12px">
+      <label><input type="checkbox" ${st.cap?'checked':''} onchange="setPrimeScoreSetting('cap',this.checked)"> Cap each category at 100% <span style="color:var(--muted)">(unconfirmed)</span></label>
+      <label><input type="checkbox" ${st.partial?'checked':''} onchange="setPrimeScoreSetting('partial',this.checked)"> Loss ratio earns partial credit <span style="color:var(--muted)">(off = pass/fail at 95%; unconfirmed)</span></label>
+    </div>
+    <div style="font-size:10px;color:var(--muted);margin-top:10px">Policy counts are sold new-business quotes by closed date: Auto, Home and Bundle → Auto &amp; Home; Umbrella and Specialty → Specialty &amp; Umbrella (Farmers/Bristol West/Foremost); Commercial → Business Insurance and Life → Life &amp; FFS (Farmers only). Wind/Hail Buydown is not counted. Loss Ratio Score (uses the prior month's report) and Licensed &amp; Appointed Staff are typed in by hand. Targets are the same every month (YTD = monthly × months).</div>
+  </div>`;
+}
+async function setPrimeScoreInput(m, field, value){
+  const key = '2027-'+String(m).padStart(2,'0');
+  const v = (value===''||value===null) ? null : Number(value);
+  const ps = DB.settings.primeScore = DB.settings.primeScore || {};
+  ps.months = ps.months || {};
+  ps.months[key] = { ...(ps.months[key]||{}), [field]: v };
+  renderPrimeScore2027();
+  await db.collection('settings').doc('agency').set({ primeScore:{ months:{ [key]:{ [field]: v } } } }, {merge:true});
+  toast('Prime Score updated');
+}
+async function setPrimeScoreSetting(field, on){
+  const ps = DB.settings.primeScore = DB.settings.primeScore || {};
+  ps.settings = { ...(ps.settings||{}), [field]: !!on };
+  renderPrimeScore2027();
+  await db.collection('settings').doc('agency').set({ primeScore:{ settings:{ [field]: !!on } } }, {merge:true});
+  toast('Prime Score setting saved');
 }
 
 function editProducer(id){
