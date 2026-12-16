@@ -1229,11 +1229,10 @@ function getLeadType(status, line){
   if(line==='Commercial') return 'Commercial';
   return 'Quote Not Closed';
 }
+// Every lead coming back from Remarketing restarts in the New column: it's a fresh
+// remarketing attempt, so it has to be contacted (and re-quoted) again.
 function getNewStatus(status){
-  if(status==='Closed Lost')      return 'Quoted';
-  if(status==='Quote Not Closed') return 'Quoted';
-  if(status==='Uncontacted')      return 'New';   // goes back to New — hasn't been quoted
-  return 'New'; // Customer Left → Winback as New
+  return 'New';
 }
 function getPipelineLabel(status, line){
   if(status==='Customer Left')    return 'Winbacks (Remarketing tab)';
@@ -1260,6 +1259,7 @@ async function autoMoveRemarketedLeads(){
     batch.update(db.collection('leads').doc(l.id),{
       status:       getNewStatus(l.status),
       leadType:     getLeadType(l.status, l.line),
+      stageDate:    new Date().toISOString().slice(0,10),   // "Added" date restarts today
       remarketDate: firebase.firestore.FieldValue.delete(),
       priorStatus:  firebase.firestore.FieldValue.delete(),
     });
