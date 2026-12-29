@@ -1540,12 +1540,24 @@ function fmt$(n){ return '$'+Number(n||0).toLocaleString(); }
 function annualize(premium, line){
   return line==='Auto' ? Number(premium||0)*2 : Number(premium||0);
 }
-// Annualize across a policies array (multi-policy customers)
+// The policies a customer actually holds: the saved policy details if entered,
+// otherwise one per quote that SOLD (each with its own line, so only real Auto
+// policies get the ×2). Lost quotes never count. Legacy files with neither fall
+// back to the lead's single carrier/line/premium.
+function customerPolicies(l){
+  if(!l) return [];
+  if(l.policies && l.policies.length) return l.policies;
+  if(l.soldQuotes && l.soldQuotes.length) return l.soldQuotes.map(q=>({
+    carrier:q.carrier||'', policyType:'', line:q.line||'Auto', premium:Number(q.premium)||0,
+    effectiveDate:'', renewalDate:'', policyNumber:'', notes:q.notes||'',
+  }));
+  return l.carrier ? [{carrier:l.carrier,policyType:l.policyType||'',line:l.line||'Auto',premium:l.premium||0,
+    effectiveDate:l.effectiveDate||'',renewalDate:l.renewalDate||'',policyNumber:'',notes:l.notes||''}] : [];
+}
+// Annualized premium across everything the customer holds
 function annualizeCustomer(l){
-  if(l.policies && l.policies.length){
-    return l.policies.reduce((s,p)=>s+annualize(p.premium,p.line),0);
-  }
-  return annualize(l.premium, l.line);
+  const ps = customerPolicies(l);
+  return ps.length ? ps.reduce((s,p)=>s+annualize(p.premium,p.line),0) : annualize(l.premium, l.line);
 }
 function fmtDate(iso){ if(!iso)return'—'; const[y,m,d]=iso.split('-'); return`${m}/${d}/${y}`; }
 function shortDate(iso){ if(!iso)return'—'; return new Date(iso+'T00:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}); }
@@ -1682,7 +1694,7 @@ function renderCustomers(){
 
   const isFormer = activeCustomerTab==='former';
   const customers = (isFormer ? allFormer : allActive).filter(l=>
-    (!af||l.agentId===af) && (!lf||l.line===lf)
+    (!af||l.agentId===af) && (!lf||l.line===lf||customerPolicies(l).some(p=>p.line===lf))
   ).sort((a,b)=>{
     const la = (a.lastName||'').toLowerCase(), lb = (b.lastName||'').toLowerCase();
     if(la!==lb) return la.localeCompare(lb);
@@ -1710,11 +1722,10 @@ function renderCustomers(){
   }
 
   document.getElementById('customers-tbody').innerHTML = customers.length ? customers.map(l=>{
-    const policies = l.policies && l.policies.length ? l.policies : (l.carrier ? [{carrier:l.carrier,policyType:l.policyType||'',line:l.line,premium:l.premium}] : []);
+    const policies = customerPolicies(l);
     const policyCount = policies.length;
-    const totalPrem = policies.length
-      ? policies.reduce((s,p)=>s+annualize(p.premium,p.line),0)
-      : annualize(l.premium, l.line);
+    const totalPrem = annualizeCustomer(l);
+    const mainPolicy = policies[0] || l;
     const openCrossSells = DB.crosssells.filter(c=>c.customerId===l.id&&!['Closed Won','Closed Lost'].includes(c.status)).length
       + DB.leads.filter(x=>x.crossSellRef===l.id&&isCrossSellLead(x)&&['New','Contacted','Quoted'].includes(x.status)).length;
     const isExisting = l.customerType==='existing';
@@ -1733,9 +1744,9 @@ function renderCustomers(){
         ${openCrossSells>0?`<span class="badge badge-purple" style="margin-top:3px;font-size:10px">🔀 ${openCrossSells} cross-sell${openCrossSells>1?'s':''}</span>`:''}
       </td>
       <td>${typeBadge}</td>
-      <td><span class="badge badge-blue">${l.line||'—'}</span></td>
+      <td><span class="badge badge-blue">${mainPolicy.line||'—'}</span></td>
       <td>
-        ${l.carrier||'<span style="color:var(--muted)">Not set</span>'}
+        ${mainPolicy.carrier||'<span style="color:var(--muted)">Not set</span>'}
         ${policyCount>1?`<div style="font-size:10px;color:var(--muted);margin-top:1px">+${policyCount-1} more</div>`:''}
       </td>
       <td>${l.policyType||'<span style="color:var(--muted)">—</span>'}</td>
@@ -1811,8 +1822,8 @@ function openPolicyModal(id){
   const l = DB.leads.find(x=>x.id===id);
   if(!l) return;
   // Build policies array — migrate legacy single policy if needed
-  let policies = l.policies && l.policies.length ? l.policies : [];
-  if(!policies.length && (l.carrier||l.policyType)){
+  let policies = customerPolicies(l);
+  if(!policies.length && l.policyType){
     policies = [{
       carrier:l.carrier||'', policyType:l.policyType||'',
       line:l.line||'Auto', premium:l.premium||0,
@@ -1962,7 +1973,7 @@ async function savePolicyDetails(id){
   const isExisting = l?.customerType === 'existing';
 
   // Compare against previously saved policies to detect newly added ones
-  const prevPolicies = l?.policies || (l?.carrier ? [{carrier:l.carrier,line:l.line,premium:l.premium}] : []);
+  const prevPolicies = customerPolicies(l);
   const prevCount = prevPolicies.length;
   const newPolicies = policies.slice(prevCount); // any policies beyond what was previously saved
   const newPoliciesAdded = newPolicies.filter(p=>p.carrier||p.premium);
@@ -2079,7 +2090,7 @@ function renderRemarketing(){
   }));
 
   // Combine both into one list
-  const combined = [...clLeads, ...clCsells, ...clAnniv].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+  const combined = [...clLeads, ...clCsells, ...clAnniv].sort((a,b)=>(b.date||b.stageDate||'').localeCompare(a.date||a.stageDate||''));
   const clPremium = combined.reduce((s,l)=>s+Number(l.premium||0),0);
   const uncontactedCount = combined.filter(l=>l.status==='Uncontacted').length;
   const lostCount = combined.filter(l=>['Closed Lost','Quote Not Closed','Customer Left'].includes(l.status)).length;
@@ -2112,9 +2123,9 @@ function renderRemarketing(){
       <td>
         <div style="font-weight:600">${l.firstName} ${l.lastName}</div>
         <div style="font-size:11px;color:var(--muted)">${l.email||''}</div>
-        ${typeBadge}
+        ${typeBadge}${l.remarketOfCustomer?' <span class="badge badge-teal" style="font-size:10px">Current Customer</span>':''}
       </td>
-      <td>${l.line}${l._isCsell&&l.carrier?' — '+l.carrier:''}</td>
+      <td>${[...new Set((l.quotes||[]).map(q=>q.line).filter(Boolean))].join(', ')||l.line}${l._isCsell&&l.carrier?' — '+l.carrier:''}</td>
       <td style="font-weight:600;color:var(--teal)">${l._isAnniv?'—':fmt$(l.premium)}</td>
       <td><span style="display:inline-flex;align-items:center;gap:5px"><span style="width:8px;height:8px;border-radius:50%;background:${agentColor(l.agentId)};display:inline-block"></span>${agentName(l.agentId)}</span></td>
       <td>${rdBadge}<div style="font-size:10px;color:var(--muted);margin-top:2px">${rd?fmtDate(rd):''}</div></td>
@@ -4537,8 +4548,9 @@ function renderReports(){
   const carrierMap = {};
   customers.forEach(l=>{
     // If multi-policy, group each policy by its own carrier
-    const policies = l.policies && l.policies.length
-      ? l.policies
+    const held = customerPolicies(l);
+    const policies = held.length
+      ? held
       : [{carrier:l.carrier||'Not Set', line:l.line||'Auto', premium:l.premium||0}];
     policies.forEach(p=>{
       const carrier = (p.carrier||l.carrier||'').trim() || 'Not Set';
@@ -4910,7 +4922,6 @@ async function saveLead(id){
   if(!fn||!ln){alert('First and last name are required');return;}
   const isCommercial = document.getElementById('l-lt').value === 'Commercial';
   const quotes = collectQuotes();
-  const primary = quotes[0]||{};
   const source = document.getElementById('l-src').value;
   const refPartnerId = source==='Referral' ? (document.getElementById('l-refpartner')?.value||'') : '';
   const refPartner = refPartnerId ? DB.referralPartners.find(p=>p.id===refPartnerId) : null;
@@ -4939,6 +4950,9 @@ async function saveLead(id){
   const soldQuotes = [...(prevLead?.soldQuotes||[]), ...newlyWonQuotes];
   const lostQuotes = [...(prevLead?.lostQuotes||[]), ...newlyLostQuotes];
   const totalPremium = premiumQuotesOf(remainingQuotes).reduce((s,q)=>s+(q.premium||0),0) + soldQuotes.reduce((s,q)=>s+(q.premium||0),0);
+  // The lead's headline line/carrier: a quote still in play first, then one that
+  // sold. A lost quote is only used when there is nothing else.
+  const primary = remainingQuotes.find(q=>!q.status) || soldQuotes[0] || remainingQuotes[0] || lostQuotes[0] || {};
 
   const data={
     firstName:fn, lastName:ln,
@@ -4975,6 +4989,13 @@ async function saveLead(id){
     toast(`Quote marked Closed Won — now counts toward your Scoreboard. Lead stays open until ${openLines||'the remaining quote'} is decided too.`);
   }
   const isNowClosed = data.status==='Closed Won' && prevStatus!=='Closed Won';
+  // Lines the customer turned down on a deal that otherwise closed go to Remarketing as
+  // their own entry (see createRemarketLead). Skip a line that also sold — that lost
+  // quote was just a competing option for a policy the customer now has.
+  const soldLines = new Set(soldQuotes.map(q=>q.line));
+  const toRemarket = data.status==='Closed Won'
+    ? (isNowClosed ? lostQuotes : newlyLostQuotes).filter(q=>!q.remarketed && !soldLines.has(q.line)) : [];
+  if(toRemarket.length) data.lostQuotes = lostQuotes.map(q=>toRemarket.includes(q)?{...q,remarketed:true}:q);
   const isNowQuoted = data.status==='Quoted' && prevStatus!=='Quoted';
   const isLeavingQuoted = prevStatus==='Quoted' && ['Closed Won','Closed Lost','Quote Not Closed'].includes(data.status);
   if(isNowClosed) data.closedDate = todayISO;
@@ -5012,6 +5033,10 @@ async function saveLead(id){
     }
   }
 
+  if(toRemarket.length && savedId){
+    await createRemarketLead(savedId, prevLead?.crossSellRef||savedId, data, toRemarket);
+  }
+
   // Newly Closed Won — celebrate for everyone currently in the CRM
   if(isNowClosed){
     broadcastCelebration({producerName:getProducerName(data.agentId), customerName:`${fn} ${ln}`, line:data.line, premium:data.premium});
@@ -5030,6 +5055,35 @@ async function saveLead(id){
     await logReferralFromLead(savedId, data);
   }
   closeModal();
+}
+
+// The customer bought some lines and turned down others → the lost lines become one
+// 'Quote Not Closed' lead on the Remarketing list, linked to the customer's file via
+// crossSellRef so that a later win adds the policy there. `date` stays blank on purpose:
+// these quotes already counted in the KPIs on the original lead, so this entry must not
+// count as a new lead or new quote until it is actually re-quoted.
+async function createRemarketLead(fromLeadId, custId, d, lost){
+  const ref = await db.collection('leads').add({
+    firstName:d.firstName||'', lastName:d.lastName||'', email:d.email||'', phone:d.phone||'',
+    leadType:'Quote Not Closed', source:'Quote Not Closed', status:'Quote Not Closed',
+    crossSellRef:custId, remarketOfCustomer:true, agentId:d.agentId||'',
+    line:lost[0].line||'Auto', carrier:lost[0].carrier||'',
+    premium:lost.reduce((s,q)=>s+(Number(q.premium)||0),0),
+    quotes:lost.map(q=>({line:q.line||'Auto',carrier:q.carrier||'',premium:Number(q.premium)||0,notes:q.notes||'',
+      currentCarrier:q.currentCarrier||'',renewalDate:q.renewalDate||'',status:''})),
+    soldQuotes:[], lostQuotes:[], notes:'',
+    date:'', stageDate:new Date().toISOString().slice(0,10),
+    companyName:d.companyName||'', businessType:d.businessType||'', industry:d.industry||'',
+    referralPartnerId:'', referralPartnerName:'',
+    createdAt:firebase.firestore.FieldValue.serverTimestamp(),
+  });
+  // Hand over the 3/6/9-month touchpoints so they open (and cancel with) this entry
+  const snap = await db.collection('tasks').where('leadId','==',fromLeadId).get();
+  const b = db.batch();
+  snap.docs.filter(t=>t.data().type==='remarketing-touchpoint'&&!t.data().done).forEach(t=>b.update(t.ref,{leadId:ref.id}));
+  await b.commit();
+  logActivity('🔄','#ffedd5',`<b>${`${d.firstName||''} ${d.lastName||''}`.trim()}</b> — ${lost.map(q=>q.line).join(', ')} added to Remarketing`);
+  return ref.id;
 }
 
 // Mirrors the "Log a Referral" flow (saveReferralLog) so a lead marked Referral
@@ -6226,7 +6280,7 @@ async function addCrossSellPoliciesToCustomer(custId, custName, wonQuotes, today
     }));
     if(latest){
       await db.collection('leads').doc(custId).update({
-        policies: [...(latest.policies||[]), ...newPolicies],
+        policies: [...customerPolicies(latest), ...newPolicies],
         premium:  (Number(latest.premium)||0) + newPolicies.reduce((s,p)=>s+p.premium,0),
         closedDate: latest.closedDate || todayISO,
       });
